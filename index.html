@@ -37,6 +37,15 @@
           </div>
           <progress id="meter" value="0" max="1" aria-label="当前停留剩余"></progress>
           <div id="board"></div>
+          <div id="pause-menu" hidden role="menu" aria-label="暂停菜单 · 用同一个开关键轮转并短按选择">
+            <p class="menu-title">暂停菜单 · 高亮项短按选择，长按只继续轮转</p>
+            <div class="menu-options" role="presentation">
+              <div class="menu-option" role="menuitemradio" aria-checked="true"
+                   data-menu="resume" tabindex="-1">继续</div>
+              <div class="menu-option" role="menuitemradio" aria-checked="false"
+                   data-menu="stop" tabindex="-1">结束</div>
+            </div>
+          </div>
           <p id="cue" role="status"></p>
         </div>
         <p id="last-choice" class="last-choice"></p>

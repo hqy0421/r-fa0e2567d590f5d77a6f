@@ -1,6 +1,7 @@
 import { loadProfile, saveProfile } from '../config/profile.js';
 import { buildPlan } from '../engine/scan.js';
 import { Practice } from '../engine/practice.js';
+import { MENU_OPTIONS } from '../engine/menu.js';
 import { EVENT_LABELS } from '../trace/journal.js';
 
 const $ = id => document.getElementById(id);
@@ -18,7 +19,8 @@ let sample;
 let saved;
 let draftBase;
 let practice;
-let frameId;
+let frameId = 0;
+let menuActionAt = -Infinity;
 let renderedEventCount = -1;
 let activeId;
 let cells = new Map();
@@ -31,9 +33,11 @@ function node(tag, text) {
   return element;
 }
 
+const menuNames = new Map(MENU_OPTIONS.map(option => [option.id, option.label]));
+
 function nameOf(id) {
   return displayProfile.items.find(item => item.id === id)?.label
-    ?? branches.get(id)?.label ?? id;
+    ?? branches.get(id)?.label ?? menuNames.get(id) ?? id;
 }
 
 function fillEditor(profile) {
@@ -104,7 +108,8 @@ function drawLayout(profile, plan) {
     return row;
   }));
   $('plan-label').textContent = profile.name + ' · ' + (profile.mode === 'rows' ? '行 → 列' : '组 → 项');
-  $('switch-guide').textContent = keyLabels[profile.key] + '是本轮开关键。聚焦板面后，短按进入或选择，长按退层或暂停，Esc 暂停。';
+  $('switch-guide').textContent = keyLabels[profile.key] +
+    '是本轮开关键。聚焦板面后，短按进入或选择，长按退层或暂停；根层长按进暂停菜单后，用同一个键轮转“继续/结束”，短按选择，长按只继续轮转。Esc 也可暂停。';
 }
 
 function showCursor(cursor) {
@@ -127,6 +132,8 @@ function eventDetail(event) {
     case 'select': return nameOf(detail.id) + (detail.goal ? (detail.match ? ' · 命中' : ' · 未命中') : '');
     case 'enter':
     case 'back': return nameOf(detail.id);
+    case 'resume': return target + ' · ' + ({menu: '暂停菜单', 'menu-click': '菜单点击'}[detail.reason] ?? '继续');
+    case 'stop': return target + ' · ' + ({menu: '暂停菜单', 'menu-click': '菜单点击', stop: '结束'}[detail.reason] ?? detail.reason);
     case 'cancel':
     case 'pause': return target + ' · ' + ({
       blur: '窗口失焦', focus: '离开板面', hidden: '页面隐藏', stop: '结束',
@@ -164,34 +171,57 @@ function render() {
   $('stop').disabled = !phase || phase === 'stopped';
   $('download').disabled = !phase;
   setText('phase', phases[phase] ?? '准备');
-  const cursor = practice?.scan.cursor(practice.now);
-  showCursor(phase === 'stopped' ? null : cursor);
-  const remainder = phase === 'stopped' ? 0 : (cursor?.remaining ?? 0);
+  const boardCursor = practice?.scan?.cursor(practice.now);
+  showCursor(phase === 'stopped' ? null : boardCursor);
+  const menu = $('pause-menu');
+  if (practice && phase === 'paused') {
+    menu.hidden = false;
+    const menuCursor = practice.menu.cursor(practice.now);
+    for (const option of menu.querySelectorAll('.menu-option')) {
+      const lit = option.dataset.menu === menuCursor.action;
+      option.toggleAttribute('data-active', lit);
+      option.setAttribute('aria-checked', String(lit));
+    }
+  } else {
+    menu.hidden = true;
+  }
+  const sourceCursor = practice && phase === 'paused' ? practice.menu.cursor(practice.now) : boardCursor;
+  const remainder = phase === 'stopped' ? 0 : (sourceCursor?.remaining ?? 0);
   $('meter').max = displayProfile.dwell;
   $('meter').value = remainder;
-  setText('remaining', cursor && phase !== 'stopped' ? Math.ceil(remainder) + ' ms' : '');
+  setText('remaining', sourceCursor && phase !== 'stopped' ? Math.ceil(remainder) + ' ms' : '');
   const goal = displayProfile.targets[practice?.targetIndex ?? 0];
   setText('target', goal ? '下一目标 · ' + nameOf(goal)
     : displayProfile.targets.length ? '已命中全部目标，可继续自由练习' : '自由练习');
-  setText('cue', active ? (practice.input.downAt === null ? '' : '开关按住 · ' ) + nameOf(cursor.id)
-    : phase === 'paused' ? '暂停在 ' + nameOf(cursor.id) : '');
+  if (active) {
+    setText('cue', (practice.input.downAt === null ? '' : '开关按住 · ') + nameOf(boardCursor.id));
+  } else if (phase === 'paused') {
+    setText('cue', '暂停在 ' + nameOf(boardCursor.id) +
+      ' · 菜单高亮 · ' + nameOf(practice.menu.current().id));
+  } else {
+    setText('cue', '');
+  }
   const last = practice?.chosen.at(-1);
   setText('last-choice', last ? '最近选择 · ' + nameOf(last.id) +
     (last.goal ? (last.match ? '（命中）' : '（未命中）') : '') : '尚未选择项目');
   drawTrace();
 }
 
-function frame() {
-  practice.tick(performance.now());
-  render();
-  if (practice.phase === 'running') frameId = requestAnimationFrame(frame);
+function startFrameLoop() {
+  cancelAnimationFrame(frameId);
+  frameId = requestAnimationFrame(function frame() {
+    practice?.tick(performance.now());
+    render();
+    if (practice && (practice.phase === 'running' || practice.phase === 'paused')) {
+      frameId = requestAnimationFrame(frame);
+    }
+  });
 }
 
 function pause(reason) {
   if (practice?.phase !== 'running') return;
   practice.pause(performance.now(), reason);
-  cancelAnimationFrame(frameId);
-  render();
+  startFrameLoop();
 }
 
 function begin() {
@@ -201,12 +231,13 @@ function begin() {
   renderedEventCount = -1;
   render();
   surface.focus();
-  frameId = requestAnimationFrame(frame);
+  startFrameLoop();
 }
 
 surface.addEventListener('keydown', event => {
-  if (practice?.phase !== 'running' || event.altKey || event.ctrlKey || event.metaKey) return;
-  if (event.code === 'Escape') {
+  const phase = practice?.phase;
+  if ((phase !== 'running' && phase !== 'paused') || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.code === 'Escape' && phase === 'running') {
     event.preventDefault();
     pause('escape');
   } else if (event.code === practice.profile.key) {
@@ -217,14 +248,19 @@ surface.addEventListener('keydown', event => {
 });
 
 surface.addEventListener('keyup', event => {
-  if (practice?.phase !== 'running' || event.code !== practice.profile.key) return;
+  const phase = practice?.phase;
+  if ((phase !== 'running' && phase !== 'paused') || event.code !== practice.profile.key) return;
   event.preventDefault();
   practice.keyUp(event.code, performance.now());
-  if (practice.phase !== 'running') cancelAnimationFrame(frameId);
+  if (practice.phase === 'stopped') cancelAnimationFrame(frameId);
   render();
 });
 
-surface.addEventListener('blur', () => pause('focus'));
+surface.addEventListener('blur', () => {
+  // 鼠标点暂停菜单时输入区会先失焦，这是菜单操作本身，不另触发暂停。
+  if (performance.now() - menuActionAt < 250) return;
+  pause('focus');
+});
 window.addEventListener('blur', () => pause('blur'));
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) pause('hidden');
@@ -235,13 +271,24 @@ $('pause').addEventListener('click', () => pause('button'));
 $('resume').addEventListener('click', () => {
   practice.resume(performance.now());
   surface.focus();
-  render();
-  frameId = requestAnimationFrame(frame);
+  startFrameLoop();
 });
 $('stop').addEventListener('click', () => {
   cancelAnimationFrame(frameId);
   practice.stop(performance.now());
   render();
+});
+$('pause-menu').addEventListener('mousedown', () => {
+  menuActionAt = performance.now();
+});
+$('pause-menu').addEventListener('click', event => {
+  const option = event.target.closest('[data-menu]');
+  if (!option || practice?.phase !== 'paused') return;
+  menuActionAt = performance.now();
+  if (option.dataset.menu === 'resume') practice.resume(performance.now(), 'menu-click');
+  else practice.stop(performance.now(), 'menu-click');
+  surface.focus();
+  startFrameLoop();
 });
 $('download').addEventListener('click', () => {
   const report = practice.export();

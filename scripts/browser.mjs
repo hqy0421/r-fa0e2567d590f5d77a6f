@@ -109,11 +109,12 @@ try {
   assert.ok(await evaluate('document.querySelector("#last-choice").textContent.includes("灯带（命中）")'));
   await key(470);
   await waitFor(() => phase('已暂停'), 'root long-press pause');
-  await click('resume');
-  await waitFor(() => phase('扫描中'), 'resume');
+  await waitFor(() => lit('#pause-menu:not([hidden]) .menu-option[data-active][data-menu="resume"]'),
+    'pause menu opens on resume without consuming the long press');
+  await waitFor(() => lit('#pause-menu .menu-option[data-active][data-menu="stop"]'), 'menu scans to stop');
+  await sleep(150);
   await key(120);
-  await key(470);
-  await click('stop');
+  await waitFor(() => phase('已结束'), 'switch-selected stop ends the round');
 
   await command('Page.setDownloadBehavior', {behavior: 'allow', downloadPath: profileDir});
   await click('download');
@@ -124,7 +125,7 @@ try {
   assert.equal(report.summary.phase, 'stopped');
   assert.deepEqual(report.summary.choices, [{id: 'strip', goal: 'strip', match: true}]);
   assert.deepEqual(report.events.filter(event => ['enter', 'select', 'pause', 'resume', 'back', 'stop'].includes(event.kind))
-    .map(event => event.kind), ['enter', 'select', 'pause', 'resume', 'enter', 'back', 'stop']);
+    .map(event => event.kind), ['enter', 'select', 'pause', 'select', 'stop']);
   assert.ok(report.events.every((event, index, events) => event.seq === index + 1 &&
     (index === 0 || event.at >= events[index - 1].at)));
   console.log(JSON.stringify({profile: report.profile.key, mode: report.profile.mode,

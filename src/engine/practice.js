@@ -1,6 +1,7 @@
 import { validateProfile } from '../config/profile.js';
 import { buildPlan, ScanClock } from './scan.js';
 import { SwitchInput } from './input.js';
+import { PauseMenu } from './menu.js';
 import { Journal } from '../trace/journal.js';
 
 export class Practice {
@@ -9,6 +10,7 @@ export class Practice {
     this.plan = buildPlan(this.profile);
     this.scan = new ScanClock(this.plan, this.profile.dwell, time);
     this.input = new SwitchInput(this.profile);
+    this.menu = null;
     this.journal = new Journal(time);
     this.phase = 'running';
     this.targetIndex = 0;
@@ -22,12 +24,25 @@ export class Practice {
     return this.now;
   }
 
-  note(time, kind, detail = {}) {
-    this.journal.append(time, kind, this.scan.cursor(time), detail);
+  activeCursor(time) {
+    return this.phase === 'paused' ? this.menu.cursor(time) : this.scan.cursor(time);
+  }
+
+  note(time, kind, detail = {}, cursor = this.activeCursor(time)) {
+    this.journal.append(time, kind, cursor, detail);
   }
 
   tick(time) {
     time = this.time(time);
+    if (this.phase === 'paused') {
+      const step = this.menu.advance(time);
+      if (step) {
+        this.note(time, 'advance', {
+          ...step, first: step.first - this.journal.startTime,
+        });
+      }
+      return;
+    }
     if (this.phase !== 'running') return;
     const step = this.scan.advance(time);
     if (step) {
@@ -38,21 +53,23 @@ export class Practice {
   }
 
   keyDown(code, repeat, time) {
-    if (this.phase !== 'running') return false;
+    if (this.phase === 'stopped') return false;
     time = this.time(time);
     this.tick(time);
     if (!this.input.press(code, repeat, time)) return false;
-    this.scan.freeze(time);
+    if (this.phase === 'paused') this.menu.freeze(time);
+    else this.scan.freeze(time);
     this.note(time, 'down', {code});
     return true;
   }
 
   keyUp(code, time) {
-    if (this.phase !== 'running') return false;
+    if (this.phase === 'stopped') return false;
     time = this.time(time);
     const stroke = this.input.release(code, time);
     if (!stroke) return false;
     this.note(time, 'up', {code, ...stroke});
+    if (this.phase === 'paused') return this.handleMenuStroke(time, stroke);
     if (stroke.kind === 'brief') {
       this.scan.resume(time);
       this.note(time, 'brief', stroke);
@@ -77,6 +94,25 @@ export class Practice {
     return true;
   }
 
+  handleMenuStroke(time, stroke) {
+    // 进菜单的那次长按在 keyUp 前已经结束于暂停，这里不会再被当成菜单选择。
+    if (stroke.kind === 'brief') {
+      this.menu.resume(time);
+      this.note(time, 'brief', stroke);
+      return true;
+    }
+    if (stroke.kind === 'long') {
+      // 菜单里的长按不触发任何菜单项，只继续轮转。
+      this.menu.resume(time);
+      return true;
+    }
+    const option = this.menu.current();
+    this.note(time, 'select', {id: option.id, goal: null, match: null});
+    if (option.action === 'resume') this.resume(time, 'menu');
+    else this.stop(time, 'menu');
+    return true;
+  }
+
   pause(time, reason) {
     if (this.phase !== 'running') return;
     time = this.time(time);
@@ -84,27 +120,35 @@ export class Practice {
     const canceled = this.input.cancel(time);
     if (canceled) this.note(time, 'cancel', {reason, ...canceled});
     this.scan.freeze(time);
+    this.menu ??= new PauseMenu(this.profile.dwell, time);
+    this.menu.reset(time);
     this.phase = 'paused';
-    this.note(time, 'pause', {reason});
+    this.note(time, 'pause', {reason}, this.scan.cursor(time));
   }
 
-  resume(time) {
+  resume(time, reason = 'resume') {
     if (this.phase !== 'paused') return;
     time = this.time(time);
     this.scan.resume(time);
     this.phase = 'running';
-    this.note(time, 'resume');
+    this.note(time, 'resume', {reason});
   }
 
-  stop(time) {
+  stop(time, reason = 'stop') {
     if (this.phase === 'stopped') return;
     time = this.time(time);
     this.tick(time);
     const canceled = this.input.cancel(time);
-    if (canceled) this.note(time, 'cancel', {reason: 'stop', ...canceled});
+    if (canceled) this.note(time, 'cancel', {reason, ...canceled});
+    if (this.phase === 'paused') {
+      this.scan.freeze(time);
+      this.phase = 'stopped';
+      this.note(time, 'stop', {reason}, this.scan.cursor(time));
+      return;
+    }
     this.scan.freeze(time);
     this.phase = 'stopped';
-    this.note(time, 'stop');
+    this.note(time, 'stop', {reason});
   }
 
   summary() {

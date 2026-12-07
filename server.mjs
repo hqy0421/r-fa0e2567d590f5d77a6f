@@ -8,12 +8,12 @@ const publicFiles = new Map([
   ['/studio/studio.css', ['studio/studio.css', 'text/css; charset=utf-8']],
   ['/samples/desk.json', ['samples/desk.json', 'application/json; charset=utf-8']],
 ]);
-for (const name of ['profile', 'scan', 'input', 'practice', 'journal', 'ui']) {
+for (const name of ['profile', 'scan', 'input', 'practice', 'menu', 'journal', 'ui']) {
   publicFiles.set('/src/' + name + '.js', ['src/' + name + '.js', 'text/javascript; charset=utf-8']);
 }
 const training = {
   config: ['profile'],
-  engine: ['scan', 'input', 'practice'],
+  engine: ['scan', 'input', 'practice', 'menu'],
   trace: ['journal'],
   trainer: ['ui'],
 };
